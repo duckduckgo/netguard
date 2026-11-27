@@ -14,8 +14,9 @@ TCP_WINDOW_EXECUTABLE = test_tcp_window
 PACKET_HEADERS_EXECUTABLE = test_packet_headers
 DNS_SESSION_EXECUTABLE = test_dns_session
 TCP_QUEUE_EXECUTABLE = test_tcp_queue
+RUN_GUARD_EXECUTABLE = test_run_guard
 
-all: $(EXECUTABLE) $(SPLIT_EXECUTABLE) $(FUZZ_EXECUTABLE) $(TCP_WINDOW_EXECUTABLE) $(PACKET_HEADERS_EXECUTABLE) $(DNS_SESSION_EXECUTABLE) $(TCP_QUEUE_EXECUTABLE)
+all: $(EXECUTABLE) $(SPLIT_EXECUTABLE) $(FUZZ_EXECUTABLE) $(TCP_WINDOW_EXECUTABLE) $(PACKET_HEADERS_EXECUTABLE) $(DNS_SESSION_EXECUTABLE) $(TCP_QUEUE_EXECUTABLE) $(RUN_GUARD_EXECUTABLE)
 
 $(EXECUTABLE): $(OBJ)
 	$(CC) $(CFLAGS) $(OBJ) -o $@ $(LDFLAGS)
@@ -39,6 +40,9 @@ $(DNS_SESSION_EXECUTABLE): test_dns_session.c ../netguard/include/dns_session.h 
 $(TCP_QUEUE_EXECUTABLE): test_tcp_queue.c ../netguard/include/tcp_queue.h
 	$(CC) $(CFLAGS) $(SANITIZERS) test_tcp_queue.c -o $@ $(LDFLAGS)
 
+$(RUN_GUARD_EXECUTABLE): test_run_guard.c ../netguard/include/run_guard.h
+	$(CC) $(CFLAGS) $(SANITIZERS) test_run_guard.c -o $@ -lpthread $(LDFLAGS)
+
 # Not a dependency of the build on purpose: the fixtures depend on the local OpenSSL version
 fixtures:
 	python3 -I gen_client_hellos.py > client_hellos.h
@@ -47,6 +51,6 @@ fixtures:
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(OBJ) $(EXECUTABLE) $(SPLIT_EXECUTABLE) $(FUZZ_EXECUTABLE) $(TCP_WINDOW_EXECUTABLE) $(PACKET_HEADERS_EXECUTABLE) $(DNS_SESSION_EXECUTABLE) $(TCP_QUEUE_EXECUTABLE) *.dSYM
+	rm -rf $(OBJ) $(EXECUTABLE) $(SPLIT_EXECUTABLE) $(FUZZ_EXECUTABLE) $(TCP_WINDOW_EXECUTABLE) $(PACKET_HEADERS_EXECUTABLE) $(DNS_SESSION_EXECUTABLE) $(TCP_QUEUE_EXECUTABLE) $(RUN_GUARD_EXECUTABLE) *.dSYM
 
 .PHONY: all clean fixtures

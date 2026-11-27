@@ -45,6 +45,7 @@
 #include "udp.h"
 #include "session.h"
 #include "pcap.h"
+#include "run_guard.h"
 
 // #define PROFILE_JNI 5
 // #define PROFILE_MEMORY
@@ -55,6 +56,7 @@ struct context {
     int stopping;
     int sdk;
     struct ng_session *ng_session;
+    struct run_guard guard; // whether jni_done or jni_run's loop frees the context
 };
 
 struct arguments {

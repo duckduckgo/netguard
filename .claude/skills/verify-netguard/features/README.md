@@ -9,6 +9,7 @@ One page per feature: what it does, how a run reaches it, the checks that verify
 | SNI parsing or blocking (`tls.c`, `tls_parser.c`, TCP handling in AppTP) | [apptp-sni.md](apptp-sni.md) | unit tests, formal check `formal/tls-parser/run.sh`, device proof |
 | WireGuard / NetP (`src/wireguard`) | [wireguard-netp.md](wireguard-netp.md) (one-time sign-in first) | device proof |
 | DNS parsing or blocking (`dns.c`, `udp.c`) | [dns-blocking.md](dns-blocking.md) | none yet |
+| Starting, stopping and freeing a context (`android.c`'s JNI calls, `run_guard.h`) | [jni-lifecycle.md](jni-lifecycle.md) | unit test, device proof |
 | Speed, stalls, CPU (`tcp.c` queues and windows, `tun.c`, the event loop) | [throughput.md](throughput.md) | none yet |
 
 A change can touch more than one row: run the checks of each.

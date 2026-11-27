@@ -25,6 +25,30 @@ int __sdk_int(JNIEnv *env) {
 // JNI RealVpnNetwork
 ////////////////////////////////////////////////////////////////////////////////
 
+// Makes jni_run's loop exit: it checks stopping after the pipe wakes it from epoll_wait
+static void signal_stop(void *context) {
+    struct context *ctx = context;
+    ctx->stopping = 1;
+
+    log_print(PLATFORM_LOG_PRIORITY_WARN, "Write pipe wakeup");
+    if (write(ctx->pipefds[1], "w", 1) < 0)
+        log_print(PLATFORM_LOG_PRIORITY_WARN, "Write pipe error %d: %s", errno, strerror(errno));
+}
+
+// Frees the context once no loop runs on it
+static void destroy_context(struct context *ctx) {
+    clear(ctx);
+
+    if (pthread_mutex_destroy(&ctx->lock))
+        log_print(PLATFORM_LOG_PRIORITY_ERROR, "pthread_mutex_destroy failed");
+
+    for (int i = 0; i < 2; i++)
+        if (close(ctx->pipefds[i]))
+            log_print(PLATFORM_LOG_PRIORITY_ERROR, "Close pipe error %d: %s", errno, strerror(errno));
+
+    ng_free(ctx, __FILE__, __LINE__);
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_duckduckgo_vpn_network_impl_RealVpnNetwork_jni_1init(
         JNIEnv *env, jobject instance, jint sdk) {
@@ -76,6 +100,15 @@ Java_com_duckduckgo_vpn_network_impl_RealVpnNetwork_jni_1run(
 
     log_print(PLATFORM_LOG_PRIORITY_WARN, "Running tun %d fwd53 %d level %d", tun, fwd53, loglevel);
 
+    // Before touching the tun or the context: one loop at a time (see run_guard.h)
+    if (!run_guard_enter(&ctx->guard)) {
+        // Nothing serves this tun, so tell the app, as when the loop can't start: it restarts the VPN
+        log_print(PLATFORM_LOG_PRIORITY_ERROR, "Run called while another loop runs on the context, not running");
+        struct arguments refused = {.env = env, .instance = instance, .tun = tun};
+        report_exit(&refused, "Run called while another loop runs on the context");
+        return;
+    }
+
     // Set blocking
     int flags = fcntl(tun, F_GETFL, 0);
     if (flags < 0 || fcntl(tun, F_SETFL, flags & ~O_NONBLOCK) < 0)
@@ -90,18 +123,19 @@ Java_com_duckduckgo_vpn_network_impl_RealVpnNetwork_jni_1run(
     args->fwd53 = fwd53;
     args->rcode = rcode;
     args->ctx = ctx;
+
     handle_events(args);
+    if (run_guard_exit(&ctx->guard)) {
+        // jni_done was called while the loop was running and left the context to us
+        log_print(PLATFORM_LOG_PRIORITY_WARN, "Freeing context left by jni_done");
+        destroy_context(ctx);
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_duckduckgo_vpn_network_impl_RealVpnNetwork_jni_1stop(
         JNIEnv *env, jobject instance, jlong context) {
-    struct context *ctx = (struct context *) context;
-    ctx->stopping = 1;
-
-    log_print(PLATFORM_LOG_PRIORITY_WARN, "Write pipe wakeup");
-    if (write(ctx->pipefds[1], "w", 1) < 0)
-        log_print(PLATFORM_LOG_PRIORITY_WARN, "Write pipe error %d: %s", errno, strerror(errno));
+    signal_stop((void *) context);
 }
 
 JNIEXPORT void JNICALL
@@ -255,18 +289,22 @@ Java_com_duckduckgo_vpn_network_impl_RealVpnNetwork_jni_1done(
     struct context *ctx = (struct context *) context;
     log_print(PLATFORM_LOG_PRIORITY_INFO, "Done");
 
-    clear(ctx);
-
-    if (pthread_mutex_destroy(&ctx->lock))
-        log_print(PLATFORM_LOG_PRIORITY_ERROR, "pthread_mutex_destroy failed");
-
-    for (int i = 0; i < 2; i++)
-        if (close(ctx->pipefds[i]))
-            log_print(PLATFORM_LOG_PRIORITY_ERROR, "Close pipe error %d: %s", errno, strerror(errno));
+    // The app must stop the loop and wait for jni_run to return first. If it didn't, run_guard_done stops the loop
+    // and the context is never freed under it (see run_guard.h).
+    switch (run_guard_done(&ctx->guard, signal_stop, ctx, RUN_GUARD_WAIT_MS)) {
+        case RUN_GUARD_FREE_IDLE:
+            break;
+        case RUN_GUARD_FREE_STOPPED:
+            log_print(PLATFORM_LOG_PRIORITY_ERROR, "Done called while the loop was running, stopped it");
+            break;
+        case RUN_GUARD_LEFT_TO_LOOP:
+            // The UID cache is global and the loop may still use it, so it isn't freed either
+            log_print(PLATFORM_LOG_PRIORITY_ERROR, "Loop still running when done gave up, it will free the context");
+            return;
+    }
 
     cleanup_uid_cache();
-
-    ng_free(ctx, __FILE__, __LINE__);
+    destroy_context(ctx);
 }
 
 JNIEXPORT jint JNICALL Java_com_duckduckgo_mobile_android_vpn_service_TrackerBlockingVpnService_jni_1wait_1for_1tun_1up(
