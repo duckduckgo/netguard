@@ -15,6 +15,7 @@ test_tcp_window
 test_packet_headers
 test_dns_session
 test_tcp_queue
+test_run_guard
 *.dSYM
 tools/dnsprobe/build/
 tools/connprobe/build/
