@@ -46,6 +46,7 @@ def enable_apptp(android):
 def enable_apptp_from_settings(android):
     """From Settings, turns AppTP on (through its onboarding the first time), keeping the app's data (and NetP, if
     it's on)."""
+    _allow_vpn(android)
     android.scroll_to("text=/^App Tracking Protection$/")
     android.tap("text=/^App Tracking Protection$/")
     onboarding, switch = "id=onboarding_next_cta", "id=deviceShieldTrackerSwitch"
@@ -59,7 +60,7 @@ def enable_apptp_from_settings(android):
         for label in ("Continue", "Continue", "Enable App Tracking Protection"):
             android.tap(f"{onboarding},text=/^{label}$/")
             time.sleep(1)  # the pager animates: don't tap the next page's button before it's the one on screen
-        # Android's VPN permission dialog, shown only the first time.
+        # Android's VPN permission dialog, if _allow_vpn didn't take.
         enabled = "text=Good news! App Tracking Protection is now enabled"
         if android.wait_for("text=/^OK$/", enabled, timeout=30) == "text=/^OK$/":
             android.tap("text=/^OK$/")
@@ -74,6 +75,7 @@ def enable_apptp_from_settings(android):
 def enable_netp(android):
     """Turns NetP on from its screen (Settings > VPN), ending back on Settings. Needs a signed-in subscription: a proof
     that calls it sets SNAPSHOT = "netp-signed-in"."""
+    _allow_vpn(android)
     android.launch()
     open_settings(android)
     if not android.wait_for("text=/^VPN$/", timeout=10):
@@ -81,11 +83,18 @@ def enable_netp(android):
                     "and save the snapshot (features/wireguard-netp.md)")
     android.tap("text=/^VPN$/")
     android.tap("id=trailingSwitch")   # the switch in the "VPN" row (netp_toggle)
-    # Android's VPN permission dialog, shown only the first time any VPN of the app starts.
+    # Android's VPN permission dialog, if _allow_vpn didn't take.
     if android.wait_for("text=/^OK$/", timeout=5):
         android.tap("text=/^OK$/")
     _wait_for_tunnel(android, "NetP's tunnel didn't come up")
     android.key("back")
+
+
+def _allow_vpn(android):
+    """Approves the app's VPN permission up front, so Android doesn't ask. On some phones (a Pixel 8 Pro on Android 16)
+    the tap on the dialog's OK doesn't take and the VPN stays off. Where the shell may not change app ops, the dialog
+    is the fallback. `restore` puts the permission back as it was."""
+    android.shell("appops", "set", APP_ID, "ACTIVATE_VPN", "allow", check=False)
 
 
 def _wait_for_tunnel(android, why):
