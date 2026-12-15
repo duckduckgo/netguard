@@ -37,8 +37,8 @@ $(PACKET_HEADERS_EXECUTABLE): test_packet_headers.c ../netguard/include/packet_h
 $(DNS_SESSION_EXECUTABLE): test_dns_session.c ../netguard/include/dns_session.h ../netguard/include/udp.h
 	$(CC) $(CFLAGS) $(SANITIZERS) test_dns_session.c -o $@ $(LDFLAGS)
 
-$(TCP_QUEUE_EXECUTABLE): test_tcp_queue.c ../netguard/include/tcp_queue.h
-	$(CC) $(CFLAGS) $(SANITIZERS) test_tcp_queue.c -o $@ $(LDFLAGS)
+$(TCP_QUEUE_EXECUTABLE): test_tcp_queue.c ../netguard/tcp_queue.c ../netguard/include/tcp_queue.h
+	$(CC) $(CFLAGS) $(SANITIZERS) test_tcp_queue.c ../netguard/tcp_queue.c -o $@ $(LDFLAGS)
 
 $(RUN_GUARD_EXECUTABLE): test_run_guard.c ../netguard/include/run_guard.h
 	$(CC) $(CFLAGS) $(SANITIZERS) test_run_guard.c -o $@ -lpthread $(LDFLAGS)
