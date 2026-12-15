@@ -32,5 +32,4 @@ No proof yet: write one from this page. Pass:
 ## Gotchas
 
 - **Speed-test servers cap or rate-limit.** Some cap the size per request or rate-limit repeated runs; if results drop suddenly, check for that first.
-- **Android's VPN permission dialog on a real phone.** On a Pixel 8 Pro (Android 16) the tap on OK didn't take, and AppTP stayed off. Approve it first through adb: appops set com.duckduckgo.mobile.android.debug ACTIVATE_VPN allow.
 - **Driven by a throwaway proof** on 2026-12-15 (Pixel 8 Pro, Wi-Fi, uploads only), for the forward queue refactor. No committed proof yet.

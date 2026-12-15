@@ -373,6 +373,10 @@ def remember_original():
     paths = [line.split(":", 1)[1] for line in adb("shell", "pm", "path", APP_ID, check=False).split()
              if line.startswith("package:")]
     record = {"installed": bool(paths), "apks": []}
+    if paths:
+        # The proofs approve the app's VPN permission (steps._allow_vpn), which survives the reinstall in `restore`
+        mode = re.search(r"ACTIVATE_VPN: (\w+)", adb("shell", "appops", "get", APP_ID, "ACTIVATE_VPN", check=False))
+        record["vpn_appop"] = mode.group(1) if mode else "default"
     for i, path in enumerate(paths):
         kept = STATE / "originals" / os.environ["ANDROID_SERIAL"] / f"{i}.apk"
         kept.parent.mkdir(parents=True, exist_ok=True)
@@ -478,6 +482,9 @@ def restore():
             if result.returncode != 0:
                 raise Error(f"couldn't reinstall the original app: {(result.stdout + result.stderr).strip()}")
             done.append(f"reinstalled the original {APP_ID}")
+            if "vpn_appop" in original:
+                adb("shell", "appops", "set", APP_ID, "ACTIVATE_VPN", original["vpn_appop"], check=False)
+                done.append(f"set its VPN permission back to {original['vpn_appop']}")
         (STATE / _original_record()).unlink()
     (STATE / installed_record()).unlink(missing_ok=True)
     if problem:
