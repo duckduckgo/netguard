@@ -22,6 +22,7 @@ add_library( netguard
         ../../../../../src/netguard/tls.c
         ../../../../../src/netguard/tls_parser.c
         ../../../../../src/netguard/tcp.c
+        ../../../../../src/netguard/tcp_queue.c
         ../../../../../src/netguard/udp.c
         ../../../../../src/netguard/icmp.c
         ../../../../../src/netguard/dns.c

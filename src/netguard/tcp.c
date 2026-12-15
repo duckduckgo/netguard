@@ -183,10 +183,10 @@ int monitor_tcp_session(const struct arguments *args, struct ng_session *s, int 
         }
 
         // Check for outgoing data
-        if (s->tcp.forward != NULL) {
+        if (!tcp_queue_empty(&s->tcp.forward)) {
             uint32_t buffer_size = get_receive_buffer(s);
-            struct segment *next = tcp_queue_next(&s->tcp.forward, s->tcp.remote_seq);
-            if (next != NULL && next->len - next->sent < buffer_size)
+            struct tcp_queue_chunk next;
+            if (tcp_queue_peek(&s->tcp.forward, s->tcp.remote_seq, &next) && next.len < buffer_size)
                 events = events | EPOLLOUT;
             else
                 recheck = 1;
@@ -250,13 +250,7 @@ static uint32_t get_receive_buffer(const struct ng_session *cur) {
 }
 
 static uint32_t get_receive_window(const struct ng_session *cur) {
-    // Get data to forward size
-    uint32_t toforward = 0;
-    struct segment *q = cur->tcp.forward;
-    while (q != NULL) {
-        toforward += (q->len - q->sent);
-        q = q->next;
-    }
+    uint32_t toforward = tcp_queue_unsent_bytes(&cur->tcp.forward, cur->tcp.remote_seq);
 
     uint32_t window = get_receive_buffer(cur);
 
@@ -510,21 +504,16 @@ void check_tcp_socket(const struct arguments *args,
             if (ev->events & EPOLLOUT) {
                 // Forward data
                 uint32_t buffer_size = get_receive_buffer(s);
-                struct segment *next;
-                while ((next = tcp_queue_next(&s->tcp.forward, s->tcp.remote_seq)) != NULL &&
-                       next->len - next->sent < buffer_size) {
-                    log_print(PLATFORM_LOG_PRIORITY_DEBUG, "%s fwd %u...%u sent %u",
+                struct tcp_queue_chunk next;
+                while (tcp_queue_peek(&s->tcp.forward, s->tcp.remote_seq, &next) &&
+                       next.len < buffer_size) {
+                    log_print(PLATFORM_LOG_PRIORITY_DEBUG, "%s fwd %u...%u",
                                 session,
-                                s->tcp.forward->seq - s->tcp.remote_start,
-                                s->tcp.forward->seq + s->tcp.forward->len - s->tcp.remote_start,
-                                s->tcp.forward->sent);
+                                next.seq - s->tcp.remote_start,
+                                next.seq + next.len - s->tcp.remote_start);
 
-                    ssize_t sent = send(s->socket,
-                                        s->tcp.forward->data + s->tcp.forward->sent,
-                                        s->tcp.forward->len - s->tcp.forward->sent,
-                                        (unsigned int) (MSG_NOSIGNAL | (s->tcp.forward->psh
-                                                                        ? 0
-                                                                        : MSG_MORE)));
+                    ssize_t sent = send(s->socket, next.data, next.len,
+                                        (unsigned int) (MSG_NOSIGNAL | (next.psh ? 0 : MSG_MORE)));
                     if (sent < 0) {
                         log_print(PLATFORM_LOG_PRIORITY_ERROR, "%s send error %d: %s",
                                     session, errno, strerror(errno));
@@ -539,30 +528,21 @@ void check_tcp_socket(const struct arguments *args,
                         fwd = 1;
                         buffer_size -= sent;
                         s->tcp.sent += sent;
-                        s->tcp.forward->sent += sent;
+                        tcp_queue_sent(&s->tcp.forward, &s->tcp.remote_seq, (uint32_t) sent);
 
-                        if (s->tcp.forward->len == s->tcp.forward->sent) {
-                            s->tcp.remote_seq = s->tcp.forward->seq + s->tcp.forward->sent;
-                            tcp_queue_pop(&s->tcp.forward);
-                        } else {
+                        if (sent < next.len) {
                             log_print(PLATFORM_LOG_PRIORITY_WARN,
-                                        "%s partial send %u/%u",
-                                        session, s->tcp.forward->sent, s->tcp.forward->len);
+                                        "%s partial send %zd/%u", session, sent, next.len);
                             break;
                         }
                     }
                 }
 
                 // Log data buffered
-                struct segment *seg = s->tcp.forward;
-                while (seg != NULL) {
-                    log_print(PLATFORM_LOG_PRIORITY_WARN, "%s queued %u...%u sent %u",
-                                session,
-                                seg->seq - s->tcp.remote_start,
-                                seg->seq + seg->len - s->tcp.remote_start,
-                                seg->sent);
-                    seg = seg->next;
-                }
+                if (!tcp_queue_empty(&s->tcp.forward))
+                    log_print(PLATFORM_LOG_PRIORITY_WARN, "%s queued %u segments, %u bytes unsent",
+                                session, tcp_queue_count(&s->tcp.forward),
+                                tcp_queue_unsent_bytes(&s->tcp.forward, s->tcp.remote_seq));
             }
 
             // Get receive window
@@ -575,7 +555,7 @@ void check_tcp_socket(const struct arguments *args,
 
             // Acknowledge forwarded data
             if (fwd || (prev == 0 && window > 0)) {
-                if (fwd && s->tcp.forward == NULL && s->tcp.state == TCP_CLOSE_WAIT) {
+                if (fwd && tcp_queue_empty(&s->tcp.forward) && s->tcp.state == TCP_CLOSE_WAIT) {
                     log_print(PLATFORM_LOG_PRIORITY_WARN, "%s confirm FIN", session);
                     s->tcp.remote_seq++; // remote FIN
                 }
@@ -605,7 +585,7 @@ void check_tcp_socket(const struct arguments *args,
                     } else if (bytes == 0) {
                         log_print(PLATFORM_LOG_PRIORITY_WARN, "%s recv eof", session);
 
-                        if (s->tcp.forward == NULL) {
+                        if (tcp_queue_empty(&s->tcp.forward)) {
                             if (write_fin_ack(args, &s->tcp) >= 0) {
                                 log_print(PLATFORM_LOG_PRIORITY_WARN, "%s FIN sent", session);
                                 s->tcp.local_seq++; // local FIN
@@ -786,15 +766,7 @@ jboolean handle_tcp(const struct arguments *args,
 
             if (datalen) {
                 log_print(PLATFORM_LOG_PRIORITY_WARN, "%s SYN data", packet);
-                s->tcp.forward = ng_malloc(sizeof(struct segment), "syn segment");
-                // SYN data starts after the SYN's own sequence number
-                s->tcp.forward->seq = s->tcp.remote_seq + 1;
-                s->tcp.forward->len = datalen;
-                s->tcp.forward->sent = 0;
-                s->tcp.forward->psh = tcphdr->psh;
-                s->tcp.forward->data = ng_malloc(datalen, "syn segment data");
-                memcpy(s->tcp.forward->data, data, datalen);
-                s->tcp.forward->next = NULL;
+                tcp_queue_add_syn_data(&s->tcp.forward, s->tcp.remote_seq, data, datalen, tcphdr->psh);
             }
 
             // Open socket
@@ -813,10 +785,7 @@ jboolean handle_tcp(const struct arguments *args,
                     s->tcp.recv_window = 0;
                     write_rst(args, &s->tcp);
                 }
-                if (s->tcp.forward != NULL) {
-                    ng_free(s->tcp.forward->data, __FILE__, __LINE__);
-                    ng_free(s->tcp.forward, __FILE__, __LINE__);
-                }
+                tcp_queue_clear(&s->tcp.forward);
                 ng_free(s, __FILE__, __LINE__);
                 return 0;
             }
@@ -923,7 +892,7 @@ jboolean handle_tcp(const struct arguments *args,
                     } else if (tcphdr->fin /* +ACK */) {
                         if (cur->tcp.state == TCP_ESTABLISHED) {
                             log_print(PLATFORM_LOG_PRIORITY_WARN, "%s FIN received", session);
-                            if (cur->tcp.forward == NULL) {
+                            if (tcp_queue_empty(&cur->tcp.forward)) {
                                 cur->tcp.remote_seq++; // remote FIN
                                 if (write_ack(args, &cur->tcp) >= 0)
                                     cur->tcp.state = TCP_CLOSE_WAIT;

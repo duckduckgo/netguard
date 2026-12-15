@@ -17,6 +17,10 @@ AppTP on, NetP off, the same Wi-Fi network for every run. A fixed workload with 
 
 At least 5 runs per build, alternating builds, on the `main` build, the branch build and with the VPN off.
 
+`tools/speedprobe/run.sh` runs the upload and download workloads and alternates each run through AppTP with a direct one (see its README). For uploads: `STREAMS=4 DIRECTIONS=up ROUNDS=5 tools/speedprobe/run.sh`, which sends 20 MB per connection by default. Call it from a proof after `steps.enable_apptp`, once with `$V install --base` and once with `$V install`, alternating the two builds a few times.
+
+To check that netguard's forward queue held a backlog, stream `adb logcat NetGuard.JNI:W *:S` while it runs and count the `queued N segments` lines. A dump read at the end misses them, because debug logging fills the log buffer during the transfer. On fast Wi-Fi the queue is usually empty after each send, so it can take several runs to see a backlog.
+
 ## Checks
 
 No proof yet: write one from this page. Pass:
@@ -28,4 +32,5 @@ No proof yet: write one from this page. Pass:
 ## Gotchas
 
 - **Speed-test servers cap or rate-limit.** Some cap the size per request or rate-limit repeated runs; if results drop suddenly, check for that first.
-- **Never driven by the tool.**
+- **Android's VPN permission dialog on a real phone.** On a Pixel 8 Pro (Android 16) the tap on OK didn't take, and AppTP stayed off. Approve it first through adb: appops set com.duckduckgo.mobile.android.debug ACTIVATE_VPN allow.
+- **Driven by a throwaway proof** on 2026-12-15 (Pixel 8 Pro, Wi-Fi, uploads only), for the forward queue refactor. No committed proof yet.
