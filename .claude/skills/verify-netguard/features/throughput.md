@@ -31,5 +31,6 @@ No proof yet: write one from this page. Pass:
 
 ## Gotchas
 
-- **Speed-test servers cap or rate-limit.** Some cap the size per request or rate-limit repeated runs; if results drop suddenly, check for that first.
+- **The emulator can't compare tunnels' speed.** On the emulator every tunnel tops out around 25–40 Mbit/s (measured 2026-12 on an Apple-silicon host, where the VPN-off direct speed was about 170 Mbit/s). CPU was not the limit, and several streams gave the same. So comparing tunnel configurations there (NetP against NetP with AppTP, single against multi-hop, a `tun_android.go` change) is inconclusive: use a physical phone. The emulator is still fine for functional checks.
+- **Speed-test servers cap or rate-limit.** Some cap the size per request or rate-limit repeated runs; if results drop suddenly, check for that first. `speed.cloudflare.com`, which `tools/speedprobe/run.sh` uses, answers HTTP 429 after repeated runs (its README has the details).
 - **Driven by a throwaway proof** on 2026-12-15 (Pixel 8 Pro, Wi-Fi, uploads only), for the forward queue refactor. No committed proof yet.

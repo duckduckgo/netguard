@@ -1,4 +1,5 @@
 """The `android` handle a proof acts and checks through, and `prove`, which runs a proof and writes its evidence."""
+import contextlib
 import datetime
 import importlib.util
 import ipaddress
@@ -12,6 +13,7 @@ import time
 import traceback
 from pathlib import Path
 
+from . import capture as traffic
 from . import core
 from .core import APP_ID, SKILL, Error, adb
 
@@ -21,6 +23,8 @@ PIXEL_LINE = re.compile(r"Pixel (?:sent|enqueued): (?:\S+ )?(\S+) with params")
 CRASH_LINE = re.compile(rf"(?:Process: |>>> ){re.escape(APP_ID)}(?::\w+)?\b")
 ANR_LINE = re.compile(rf"ANR in {re.escape(APP_ID)}(?::\w+)?\b")
 PRIVACY_CONFIG_VERSION = re.compile(r"RealPrivacyConfigPersister: new: (\d+)\)")
+# The NetP server the app picked, as WgServerApi logs it: its WireGuard endpoint is publicEndpoint (address:port).
+NETP_ENDPOINT = re.compile(r"Selected Egress server is WgServerData\(.*?\bpublicEndpoint=([^,)\s]+)")
 
 
 def crashes(crash_log, main_log=""):
@@ -71,6 +75,8 @@ class Android:
         self.probe_addresses = {}
         self._probe_installed = False
         self._ui_ready = False
+        self._vpn_servers = set()
+        self._captures = 0
 
     # --- checks and evidence
 
@@ -298,6 +304,79 @@ class Android:
         if missing:
             raise Error(f"netguard's WireGuard side never saw the probe's hello to {', '.join(missing)}: its traffic didn't "
                         "go through the tunnel, so the results say nothing about it")
+
+    # --- the device's own traffic, outside the tunnel
+
+    def vpn_servers(self, since=None):
+        """The addresses of the NetP servers the app picked since `since` (default: the start of the run), from its
+        `Selected Egress server` lines. Remembered across calls: debug logging can push an early line out of the log
+        buffer, so call it once NetP is up (capture() does, at its start and end)."""
+        for endpoint in NETP_ENDPOINT.findall(adb("logcat", "-d", "-T", since or self.started, check=False)):
+            self._vpn_servers |= {str(a) for a in traffic.endpoint_addresses(endpoint)}
+        return set(self._vpn_servers)
+
+    @contextlib.contextmanager
+    def capture(self, interface="wlan0", servers=(), lan=traffic.EMULATOR_LAN, name=None):
+        """Captures the device's packets on `interface` (its link to the network, outside any tunnel) during the block,
+        with the device's tcpdump; needs a root shell, as this checkout's emulator has. After the block, the object it
+        yields counts packets per role: `cap["vpn server"]` (the NetP servers the app picked, see vpn_servers(), plus
+        `servers`, e.g. a second hop), `cap["probe destination"]` (the addresses in probe_addresses) and `cap["other"]`.
+        Packets inside `lan` (the emulator's own network), multicast (mDNS, IGMP) and link-local are left out. The pcap
+        and tcpdump's text go to the evidence as <name>.pcap and <name>.txt; the counts carry no addresses."""
+        if self.shell("id", "-u", check=False).strip() != "0":
+            raise Error("capture() needs a root shell (`adb root`): this checkout's emulator has one, most phones don't")
+        if not self.shell("command -v tcpdump", check=False).strip():
+            raise Error("capture() needs tcpdump on the device (/system/bin/tcpdump on the emulator's images)")
+        if core.run(["adb", "shell", "ip", "link", "show", interface], check=False).returncode != 0:
+            raise Error(f"capture(): the device has no interface {interface} (see `ip -o link`)")
+        self._captures += 1
+        name = name or f"capture-{self._captures}"
+        remote = f"/data/local/tmp/verify-netguard-{name}.pcap"
+        self.shell("rm", "-f", remote, check=False)
+        self.vpn_servers()
+        # -p: only the device's own packets; -U: written as they come, so stopping it loses nothing.
+        process = subprocess.Popen(["adb", "shell", "tcpdump", "-i", interface, "-n", "-p", "-s", "128", "-U", "-w", remote],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 10
+        while self.shell("ls", remote, check=False).strip() != remote:
+            if process.poll() is not None or time.time() > deadline:
+                process.kill()
+                raise Error(f"tcpdump didn't start on {interface}: {(process.stderr.read() or '').strip()[:300]}")
+            time.sleep(0.2)
+        cap = traffic.Traffic(name)
+        try:
+            yield cap
+        finally:
+            # By name, not -f <file>: -f would also match the shell adb runs pkill in.
+            self.shell("pkill", "-INT", "-x", "tcpdump", check=False)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        core.run(["adb", "pull", remote, str(self.evidence / f"{name}.pcap")], check=False)
+        text = self.shell("tcpdump", "-n", "-tt", "-r", remote, check=False)
+        self.shell("rm", "-f", remote, check=False)
+        self.save(f"{name}.txt", text)
+        cap.count(text, self.vpn_servers() | set(servers), set(self.probe_addresses.values()), lan)
+
+    def require_vpn_traffic(self, cap):
+        """A capture only says something about leaks if it saw the tunnel: with no VPN server known, or no packet to
+        it, "nothing went to the probe's destination" passes for the wrong reason (wrong interface, tunnel down). An
+        error, not a failed check."""
+        if not cap.servers:
+            raise Error(f"{cap.name}: no VPN server address known (no `Selected Egress server` line since the run "
+                        "started): pass capture(servers=...)")
+        if not cap[traffic.VPN_SERVER]:
+            raise Error(f"{cap.name} saw no packet to the VPN server ({cap.summary()}): the wrong interface, or the "
+                        "tunnel wasn't up, so it says nothing about leaks")
+
+    def expect_only_vpn_traffic(self, what, cap, allow_other=False):
+        """Checks the device talked only to the VPN server during the capture: no packet straight to a probe
+        destination, and none elsewhere unless `allow_other` (the system's own traffic, outside the probe). Calls
+        require_vpn_traffic first. The detail is counts per role, never addresses."""
+        self.require_vpn_traffic(cap)
+        ok = cap[traffic.PROBE] == 0 and (allow_other or cap[traffic.OTHER] == 0)
+        return self.check(what, ok, cap.summary())
 
     def crashes(self, since=None):
         """The app's crashes and ANRs since `since` (default: the start of the run)."""

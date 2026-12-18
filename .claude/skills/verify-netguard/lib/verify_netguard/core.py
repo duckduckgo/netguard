@@ -387,7 +387,8 @@ def remember_original():
 
 def install(base=False, replace=False, libs=None):
     """Installs the app with the build's libraries (the base build's with `base`, or a build_base record passed as
-    `libs`). Refuses a stale build."""
+    `libs`). Refuses a stale build. An installed app with another signature is uninstalled first (its data is lost) only
+    with `replace`, on this checkout's emulator too: someone may have signed in to their own app there by hand."""
     serial = use_device()
     app = load("app.json")
     if not app:
@@ -409,8 +410,15 @@ def install(base=False, replace=False, libs=None):
     remember_original()
     result = run(["adb", "install", "--no-incremental", "-r", "-d", str(apk)], check=False)
     if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in result.stdout + result.stderr:
-        # The installed app has another signature. Replacing it clears its data, so only on request off the emulator.
-        if serial != emulator_serial() and not replace:
+        # The installed app has another signature. Replacing it clears its data (a signed-in account too), so only on
+        # request, even on the emulator. `compare` asks for it with a SNAPSHOT proof, whose snapshot replaces the
+        # emulator's state anyway.
+        if not replace:
+            if serial == emulator_serial():
+                raise Error(f"the app on {serial} (this checkout's emulator) is signed with another key: installing means "
+                            "uninstalling it, which clears its data, such as an account signed in by hand. Pass --replace "
+                            "to do that; a proof with SNAPSHOT = \"<name>\" then starts from the signed-in state saved "
+                            "with `snapshot save`")
             raise Error(f"the app on {serial} is signed with another key: installing means uninstalling it, which clears "
                         "its data. Pass --replace to do that (`restore` reinstalls the original afterwards)")
         adb("uninstall", APP_ID)

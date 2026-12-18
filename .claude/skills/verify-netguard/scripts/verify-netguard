@@ -42,6 +42,7 @@ BROKEN_NETGUARD = "1.10.2"   # scales the SYN-ACK window: with --like-moto, wind
 APPTP = core.SKILL / "tests/apptp.py"
 NETP = core.SKILL / "tests/netp.py"
 MUST_FAIL = core.SKILL / "tests/must_fail.py"
+CAPTURE_TEST = core.SKILL / "tests/capture_test.py"   # offline: runs on the host
 TRACKERS = ("app.adjust.com", "api2.branch.io")
 # Breaks of this checkout's code that tests/apptp.py must catch, each with exactly the checks it must fail.
 MUTATIONS = [
@@ -123,9 +124,13 @@ def cmd_compare(args):
     built = core.load("build.json")
     if not built or built["fingerprint"] != core.source_fingerprint()["fingerprint"]:
         raise Error("no build of the current source: run `verify-netguard build` first")
+    # A SNAPSHOT proof loads the snapshot over the emulator's whole state, so an app with another signature can go
+    # (the snapshot's app is the tool's): the installs may replace it.
+    on_emulator = os.environ.get("ANDROID_SERIAL", core.emulator_serial()) == core.emulator_serial()
+    replace = ["--replace"] if on_emulator and getattr(harness.load_proof(args.proof), "SNAPSHOT", None) else []
     evidence = []
     for side in (["--base"], []):
-        code, _, err = cli("install", *side)
+        code, _, err = cli("install", *side, *replace)
         if code:
             raise Error(f"install {' '.join(side)} failed: {err}")
         code, out, err = cli("prove", args.proof, *prove_options(args))
@@ -225,6 +230,9 @@ def cmd_selftest(args):
         ok = all(s["ok"] for s in steps)
         print(json.dumps({"ok": ok, "steps": steps}, indent=2))
         return 0 if ok else 1
+
+    offline = subprocess.run([sys.executable, str(CAPTURE_TEST)], capture_output=True, text=True)
+    step("offline tests pass (tests/capture_test.py)", offline.returncode == 0, offline.stderr.strip()[-500:])
 
     if not os.environ.get("ANDROID_SERIAL") and not core.device_online(core.emulator_serial()):
         code, _, err = cli("device", "start")
@@ -360,7 +368,7 @@ def main():
     install = sub.add_parser("install")
     install.add_argument("--base", action="store_true", help="install the build from `build --base`")
     install.add_argument("--replace", action="store_true",
-                         help="on a real device, uninstall a differently signed app first (clears its data)")
+                         help="uninstall a differently signed app first (clears its data), on a phone or on this checkout's emulator")
     prove = sub.add_parser("prove")
     compare = sub.add_parser("compare", help="the proof on the base build, then on this checkout's, side by side")
     compare.add_argument("--expect", required=True, choices=["fix", "same"],

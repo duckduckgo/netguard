@@ -33,6 +33,15 @@ Write the proof for your change from this recipe; `tests/netp.py` is the selftes
 1. **Traffic goes through our server.** The app picked a NetP server (`Selected Egress server is WgServerData(serverName=...`), NetP's stack runs the tunnel (`creating the NETP_VPN network stack`), and WireGuard completed a handshake with that server (`peer(<key>) - Received handshake response`, the peer named by the first 4 characters of its public key and the 4 before the closing `=`).
 2. **The probe's traffic is in the tunnel.** For each host, `TLS server <host> (<address the probe connected to>) found` (`require_wireguard_saw_probe`), and the app's decision for the probe's uid under `GoBackend`. The control is reached, and so are the trackers: NetP alone doesn't block them.
 3. **With AppTP on too, trackers are blocked.** AppTP turned on from Settings (which restarts the VPN, so a new handshake), then the trackers time out with a block decision for the probe, and the control is still reached.
+4. **Nothing leaks around the tunnel.** During a probe with NetP on, the device's own network link carries packets to the VPN server only, and none straight to the probe's destinations. `tests/netp.py` doesn't check it yet; in a proof, after `steps.enable_netp`:
+
+   ```python
+   with android.capture("wlan0") as cap:          # the emulator's link to the network, outside the tunnel
+       results = android.probe(TRACKERS + [CONTROL], "single")
+   android.expect_only_vpn_traffic("NetP: the probe's traffic left only through the VPN server", cap)
+   ```
+
+   It's an error, not a pass, when the capture saw no packet to the server (`require_vpn_traffic`): wrong interface, or the tunnel down. With a second hop, pass its address as `capture(servers=[...])`. If the system's own traffic shows up as "other" (time sync, a connectivity check), `allow_other=True` keeps the check to the probe's destinations. The detail is packet counts per role; the addresses stay in the evidence's capture files.
 
 Checking where traffic exits (a what's-my-IP service) and the VPN screen belongs to the Android app's verification, after the netguard version bump.
 
